@@ -55,6 +55,39 @@ function today() {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
+async function requestMeals(date, signal) {
+  const local = ['127.0.0.1', 'localhost'].includes(location.hostname);
+  if (local) {
+    const response = await fetch(`./api/meals?${new URLSearchParams({ date })}`, { signal });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '급식 조회에 실패했습니다.');
+    return result.meals;
+  }
+
+  const api = new URL('https://open.neis.go.kr/hub/mealServiceDietInfo');
+  api.search = new URLSearchParams({
+    Type: 'json', pIndex: '1', pSize: '5',
+    ATPT_OFCDC_SC_CODE: 'C10', SD_SCHUL_CODE: '7150107', MLSV_YMD: date.replaceAll('-', ''),
+  });
+  const response = await fetch(api, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (!response.ok) throw new Error();
+  const data = await response.json();
+  if (data.RESULT?.CODE === 'INFO-200') return [];
+  const rows = data.mealServiceDietInfo?.find(block => Array.isArray(block.row))?.row;
+  if (!rows) throw new Error();
+
+  const lines = value => String(value ?? '').split(/<br\s*\/?\s*>|\r?\n/i).map(line => line.trim()).filter(Boolean);
+  return rows.map(row => ({
+    name: row.MMEAL_SC_NM || '급식',
+    dishes: lines(row.DDISH_NM),
+    calories: row.CAL_INFO || '',
+    nutrition: lines(row.NTR_INFO),
+    origin: lines(row.ORPLC_INFO),
+  }));
+}
+
 async function loadMeals() {
   if (!dateInput.reportValidity()) return;
   const date = dateInput.value;
@@ -66,24 +99,19 @@ async function loadMeals() {
   status.textContent = '급식 정보를 불러오는 중입니다…';
 
   try {
-    const response = await fetch(`/api/meals?${new URLSearchParams({ date })}`, { signal: request.signal });
-    const result = await response.json();
+    const meals = await requestMeals(date, request.signal);
     if (request.signal.aborted) return;
-    if (!response.ok) {
-      status.textContent = result.error || '급식 조회에 실패했습니다.';
-      return;
-    }
-    if (!result.meals.length) {
+    if (!meals.length) {
       status.textContent = '선택한 날짜에 등록된 급식이 없습니다.';
       return;
     }
-    mealList.append(...result.meals.map(mealCard));
+    mealList.append(...meals.map(mealCard));
     const legend = details('알레르기 유발 식재료 번호 안내', allergyNames.map((name, index) => `${index + 1}. ${name}`));
     legend.className = 'legend';
     mealList.append(legend);
-    status.textContent = `급식 ${result.meals.length}건`;
-  } catch {
-    if (!request.signal.aborted) status.textContent = '급식 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+    status.textContent = `급식 ${meals.length}건`;
+  } catch (error) {
+    if (!request.signal.aborted) status.textContent = error.message || '급식 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
   }
 }
 
